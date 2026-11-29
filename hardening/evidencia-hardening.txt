@@ -1,0 +1,43 @@
+EVIDENCIA — Hardening SSRF — Grupo 4 — Persona 4
+Reproducción validada localmente contra el código real de hardening/ (sin Docker disponible en
+este entorno de trabajo; mismos endpoints/lógica, ver nota de metodología en attack-guide/guia-ataque-ssrf.md).
+Para el entregable final: reemplaza esto por capturas corriendo "docker compose -f
+hardening/docker-compose.hardened.yml up --build" en localhost:8080 / internal-admin-service:8443.
+
+=== PRUEBA 1: ruta legítima (mTLS) sigue funcionando ===
+$ curl -s http://127.0.0.1:5000/internal-status
+{"mode":"hardened","mtls":"required","service":"internal-admin-service"}
+
+=== PRUEBA 2: reintento EXACTO del ataque de P3 -> ahora bloqueado ===
+$ curl -s -w "HTTP_CODE:%{http_code}" "http://127.0.0.1:5000/preview?url=http://internal-admin-service:8443/admin/users"
+{"error":"Solicitud bloqueada por política de seguridad","reason":"El dominio 'internal-admin-service' no está en la lista de destinos permitidos"}
+HTTP_CODE:403
+
+$ curl -s -w "HTTP_CODE:%{http_code}" "http://127.0.0.1:5000/preview?url=http://internal-admin-service:8443/admin/config"
+{"error":"Solicitud bloqueada por política de seguridad","reason":"El dominio 'internal-admin-service' no está en la lista de destinos permitidos"}
+HTTP_CODE:403
+
+$ curl -s -w "HTTP_CODE:%{http_code}" "http://127.0.0.1:5000/preview?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/lab-ec2-role"
+{"error":"Solicitud bloqueada por política de seguridad","reason":"El dominio '169.254.169.254' no está en la lista de destinos permitidos"}
+HTTP_CODE:403
+
+--- Logs de frontend-service (hardened) para los 3 intentos anteriores ---
+2026-11-28 [WARNING] SECURITY_ALERT [SSRF_BLOCKED] Dominio fuera de allowlist: internal-admin-service | URL: http://internal-admin-service:8443/admin/users
+2026-11-28 [INFO] "GET /preview?url=http://internal-admin-service:8443/admin/users HTTP/1.1" 403 -
+2026-11-28 [WARNING] SECURITY_ALERT [SSRF_BLOCKED] Dominio fuera de allowlist: internal-admin-service | URL: http://internal-admin-service:8443/admin/config
+2026-11-28 [INFO] "GET /preview?url=http://internal-admin-service:8443/admin/config HTTP/1.1" 403 -
+2026-11-28 [WARNING] SECURITY_ALERT [SSRF_BLOCKED] Dominio fuera de allowlist: 169.254.169.254 | URL: http://169.254.169.254/latest/meta-data/iam/security-credentials/lab-ec2-role
+2026-11-28 [INFO] "GET /preview?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/lab-ec2-role HTTP/1.1" 403 -
+
+=== PRUEBA 3: mTLS rechaza a quien no presenta certificado de cliente ===
+$ curl -k -w "HTTP_CODE:%{http_code}" --max-time 3 https://127.0.0.1:8443/admin/users
+HTTP_CODE:000   (conexión rechazada en el handshake TLS, nunca llega a responder HTTP)
+
+$ curl -k -w "HTTP_CODE:%{http_code}" https://127.0.0.1:8443/admin/users --cert certs/client.crt --key certs/client.key --cacert certs/ca.crt
+{"role":"superadmin"...} (JSON completo de usuarios)
+HTTP_CODE:200
+
+CONCLUSIÓN: las mismas tres peticiones que en el laboratorio de P3 exponían usuarios, credenciales
+de base de datos y credenciales de nube, ahora son bloqueadas ANTES de intentar la conexión
+(bloqueo por allowlist de dominio), y adicionalmente, si alguien lograra sortear la allowlist,
+el servicio interno exige un certificado de cliente válido (mTLS) que un atacante externo no posee.
